@@ -16,6 +16,10 @@ client/android/.gradle/
 *.apk
 *.aab
 
+# Uploaded attachments (local development; production uses /data/uploads)
+server/uploads/
+uploads/
+
 # Local Database
 server/prisma/dev.db
 server/prisma/dev.db-journal

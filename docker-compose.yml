@@ -15,6 +15,9 @@ services:
       - NODE_ENV=production
     volumes:
       - ./server/dev.db:/app/dev.db
+      # Attachments live outside the database; without this mount they vanish
+      # with the container.
+      - ./server/uploads:/data/uploads
     restart: unless-stopped
 
   frontend:

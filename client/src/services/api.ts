@@ -40,3 +40,30 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+// Attachments are stored as paths like /uploads/ab12cd.jpg. The web client is
+// served from the same origin, but the Capacitor shell runs on https://localhost,
+// so relative paths have to be resolved against the API host explicitly.
+export const resolveMediaUrl = (url: string): string => {
+  if (!url) return url;
+  if (/^(https?:|data:|blob:)/i.test(url)) return url;
+
+  const base = getBaseServerUrl();
+  return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+};
+
+export interface UploadedAttachment {
+  url: string;
+  kind: 'image' | 'audio';
+  mime: string;
+  size: number;
+}
+
+export const uploadAttachment = async (blob: Blob, filename: string): Promise<UploadedAttachment> => {
+  const form = new FormData();
+  form.append('file', blob, filename);
+
+  // No manual Content-Type: the browser adds the multipart boundary.
+  const response = await api.post<UploadedAttachment>('/uploads', form);
+  return response.data;
+};

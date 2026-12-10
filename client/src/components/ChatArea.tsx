@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Room, Message, TypingEvent } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
-import { api } from '../services/api';
+import { api, resolveMediaUrl, uploadAttachment } from '../services/api';
 import {
   Send,
   Smile,
@@ -33,7 +33,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
   const [inputText, setInputText] = useState('');
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  // url - what the server returns; preview - local blob URL for the chip
+  const [imageAttachment, setImageAttachment] = useState<{ url: string; preview: string } | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
@@ -61,6 +63,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
         behavior,
       });
     }
+  };
+
+  const clearImageAttachment = () => {
+    setImageAttachment((current) => {
+      if (current) URL.revokeObjectURL(current.preview);
+      return null;
+    });
   };
 
   // Play pleasant notification sound
@@ -111,7 +120,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
     fetchMessages();
     setTypingUsers(new Map());
     setEditingMessageId(null);
-    setImagePreview(null);
+    clearImageAttachment();
     cancelRecording();
 
     // Join room on socket
@@ -205,34 +214,42 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
 
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
-    if ((!inputText.trim() && !imagePreview) || !socket || !room) return;
+    if ((!inputText.trim() && !imageAttachment) || !socket || !room) return;
 
     socket.emit('send_message', {
       roomId: room.id,
       content: inputText.trim(),
-      imageUrl: imagePreview || undefined,
+      imageUrl: imageAttachment?.url,
     });
 
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     socket.emit('typing_stop', room.id);
 
     setInputText('');
-    setImagePreview(null);
+    clearImageAttachment();
     setShowEmojiPicker(false);
     if (onMessageSent) onMessageSent();
   };
 
-  // Image upload handling
-  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Image upload handling.
+  // The file is uploaded immediately and only its path travels over the socket.
+  // Sending it as a base64 data URL used to break for any real phone photo:
+  // Socket.IO's default frame limit is 1 MB, and every image was stored inside SQLite.
+  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setImagePreview(reader.result as string);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    setIsUploading(true);
+    try {
+      const uploaded = await uploadAttachment(file, file.name || 'image');
+      setImageAttachment({ url: uploaded.url, preview: URL.createObjectURL(file) });
+    } catch (err) {
+      console.error('Image upload failed:', err);
+      alert('Не удалось загрузить изображение. Проверьте размер и тип файла.');
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   // Voice recording methods
@@ -266,24 +283,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
   const stopAndSendRecording = () => {
     if (!mediaRecorderRef.current) return;
 
-    mediaRecorderRef.current.onstop = () => {
+    mediaRecorderRef.current.onstop = async () => {
       const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-      const reader = new FileReader();
-      reader.onload = () => {
-        const base64Audio = reader.result as string;
-        if (socket && room) {
-          socket.emit('send_message', {
-            roomId: room.id,
-            content: '🎤 Голосовое сообщение',
-            audioUrl: base64Audio,
-          });
-          if (onMessageSent) onMessageSent();
-        }
-      };
-      reader.readAsDataURL(audioBlob);
 
       audioStreamRef.current?.getTracks().forEach((track) => track.stop());
       audioStreamRef.current = null;
+
+      if (!socket || !room) return;
+
+      setIsUploading(true);
+      try {
+        const uploaded = await uploadAttachment(audioBlob, 'voice-message.webm');
+        socket.emit('send_message', {
+          roomId: room.id,
+          content: '🎤 Голосовое сообщение',
+          audioUrl: uploaded.url,
+        });
+        if (onMessageSent) onMessageSent();
+      } catch (err) {
+        console.error('Voice upload failed:', err);
+        alert('Не удалось отправить голосовое сообщение.');
+      } finally {
+        setIsUploading(false);
+      }
     };
 
     mediaRecorderRef.current.stop();
@@ -499,10 +521,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
                     {msg.imageUrl && (
                       <div className="mb-2 max-w-sm rounded-xl overflow-hidden border border-black/20">
                         <img
-                          src={msg.imageUrl}
+                          src={resolveMediaUrl(msg.imageUrl)}
                           alt="Вложение"
                           className="max-h-72 w-auto object-cover rounded-lg cursor-pointer hover:opacity-95 transition"
-                          onClick={() => window.open(msg.imageUrl!, '_blank')}
+                          onClick={() => window.open(resolveMediaUrl(msg.imageUrl!), '_blank')}
                         />
                       </div>
                     )}
@@ -512,7 +534,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
                       <div className="my-1 p-1 bg-slate-900/50 rounded-xl border border-slate-700/50 flex items-center">
                         <audio
                           controls
-                          src={msg.audioUrl}
+                          src={resolveMediaUrl(msg.audioUrl)}
                           className="h-8 max-w-[230px] sm:max-w-[270px] rounded"
                         />
                       </div>
@@ -604,15 +626,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
       {/* Input Form */}
       <div className="p-4 bg-slate-900 border-t border-slate-800 shrink-0">
         {/* Image Attachment Preview */}
-        {imagePreview && (
+        {imageAttachment && (
           <div className="mb-3 relative inline-block">
             <img
-              src={imagePreview}
+              src={imageAttachment.preview}
               alt="Preview"
               className="w-20 h-20 object-cover rounded-xl border border-indigo-500 shadow-lg"
             />
             <button
-              onClick={() => setImagePreview(null)}
+              onClick={clearImageAttachment}
               className="absolute -top-2 -right-2 p-1 bg-red-600 text-white rounded-full hover:bg-red-700 shadow"
             >
               <X className="w-3.5 h-3.5" />
@@ -703,7 +725,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
               className="flex-1 py-3 px-4 bg-slate-800/80 border border-slate-700/80 rounded-2xl text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
             />
 
-            {inputText.trim() || imagePreview ? (
+            {inputText.trim() || imageAttachment ? (
               <button
                 type="submit"
                 className="p-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl shadow-lg shadow-indigo-600/30 transition duration-200"
@@ -714,6 +736,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ room, onMessageSent, onBack 
               <button
                 type="button"
                 onClick={startRecording}
+                disabled={isUploading}
                 title="Записать голосовое сообщение"
                 className="p-3 bg-indigo-600/20 hover:bg-indigo-600 text-indigo-400 hover:text-white rounded-2xl transition duration-200"
               >

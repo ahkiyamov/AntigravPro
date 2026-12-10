@@ -7,6 +7,22 @@ import { sendPushToUsers } from '../services/fcmService.js';
 const onlineUsers = new Map<string, Set<string>>();
 
 const MAX_TEXT_LENGTH = 4000;
+const MAX_MEDIA_URL_LENGTH = 512;
+
+// Attachments must point at something the server itself serves: a path returned
+// by POST /api/uploads, or an absolute http(s) URL. Base64 data URLs are no
+// longer accepted - they were the old storage format, they bloat SQLite, and a
+// single phone photo exceeds the Socket.IO frame limit anyway.
+const validMediaUrl = (value: unknown): string | null => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_MEDIA_URL_LENGTH) {
+    return null;
+  }
+
+  if (value.startsWith('/uploads/')) return value;
+  if (/^https?:\/\//i.test(value)) return value;
+
+  return null;
+};
 
 // Every authenticated socket joins a personal room. Events that are meant for
 // "all members of a chat" are addressed to these rooms, so they reach exactly
@@ -99,8 +115,13 @@ export const setupChatSockets = (io: Server) => {
         if (!validRoomId(roomId)) return;
 
         const content = typeof data.content === 'string' ? data.content.trim() : '';
-        const imageUrl = typeof data.imageUrl === 'string' && data.imageUrl ? data.imageUrl : null;
-        const audioUrl = typeof data.audioUrl === 'string' && data.audioUrl ? data.audioUrl : null;
+        const imageUrl = validMediaUrl(data.imageUrl);
+        const audioUrl = validMediaUrl(data.audioUrl);
+
+        if ((data.imageUrl && !imageUrl) || (data.audioUrl && !audioUrl)) {
+          socket.emit('error', { message: 'Вложение нужно сначала загрузить через /api/uploads' });
+          return;
+        }
 
         if (!content && !imageUrl && !audioUrl) return;
 

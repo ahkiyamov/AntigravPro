@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
 // Loaded once, at import time. `index.ts` imports this module first so that
 // every other module already sees a populated `process.env`.
@@ -132,6 +133,33 @@ const readFirebaseCredentials = (): FirebaseCredentials | null => {
   };
 };
 
+/**
+ * Attachments live on the same persistent volume as the database, so they
+ * survive a redeploy: /data is the Amvera persistenceMount. Previously images
+ * and voice messages were stored as base64 data URLs inside SQLite, which
+ * inflates the database by ~33% per file and pushes payloads through Socket.IO
+ * (default max 1 MB), so anything photographed on a phone silently failed.
+ */
+const readUploadDir = (): string => {
+  const configured = (process.env.UPLOAD_DIR ?? '').trim();
+
+  if (configured.length > 0) {
+    return path.resolve(configured);
+  }
+
+  return isProduction ? '/data/uploads' : path.resolve(process.cwd(), 'uploads');
+};
+
+const readMaxUploadBytes = (): number => {
+  const megabytes = Number(process.env.MAX_UPLOAD_MB ?? 10);
+
+  if (!Number.isFinite(megabytes) || megabytes <= 0 || megabytes > 100) {
+    return fail(`MAX_UPLOAD_MB must be between 1 and 100, got "${process.env.MAX_UPLOAD_MB}".`);
+  }
+
+  return Math.floor(megabytes * 1024 * 1024);
+};
+
 export const config = {
   jwtSecret: readJwtSecret(),
   port: readPort(),
@@ -139,4 +167,6 @@ export const config = {
   isProduction,
   allowedOrigins: readAllowedOrigins(),
   firebaseCredentials: readFirebaseCredentials(),
+  uploadDir: readUploadDir(),
+  maxUploadBytes: readMaxUploadBytes(),
 } as const;

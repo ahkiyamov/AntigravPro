@@ -12,6 +12,7 @@ import { Server } from 'socket.io';
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
+import uploadRoutes from './routes/uploadRoutes.js';
 import { setupChatSockets } from './sockets/chatSocket.js';
 import { apiLimiter } from './middlewares/rateLimit.js';
 import { getPushStatus } from './services/fcmService.js';
@@ -57,6 +58,24 @@ app.use('/api', apiLimiter);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/uploads', uploadRoutes);
+
+// Uploaded attachments (images, voice messages) live on the persistent volume.
+// Names are random and never reused, so they can be cached aggressively.
+app.use(
+  '/uploads',
+  express.static(config.uploadDir, {
+    index: false,
+    dotfiles: 'deny',
+    maxAge: '365d',
+    immutable: true,
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      // Rendered by the web client and by the Capacitor shell (https://localhost).
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    },
+  })
+);
 
 // Health check. `push` makes the FCM configuration observable from outside:
 // the previous version could only be diagnosed by noticing that phones stayed
@@ -84,6 +103,7 @@ if (staticPath) {
     if (
       req.path.startsWith('/api') ||
       req.path.startsWith('/socket.io') ||
+      req.path.startsWith('/uploads') ||
       req.path === '/health'
     ) {
       return next();
