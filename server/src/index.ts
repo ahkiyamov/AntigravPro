@@ -127,5 +127,6 @@ setupChatSockets(io);
 // through PORT and proxies to it; binding 0.0.0.0 explicitly works on Docker but
 // is not needed anywhere, so the default is left to Node.
 server.listen(PORT, () => {
-  console.log(`🚀 Chat Server is running on port ${PORT}`);
+  const where = typeof PORT === 'string' ? `socket ${PORT}` : `port ${PORT}`;
+  console.log(`🚀 Chat Server is running on ${where}`);
 });

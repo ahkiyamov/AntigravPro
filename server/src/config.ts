@@ -85,11 +85,24 @@ const readDataDir = (): string => {
 
 const dataDir = readDataDir();
 
-const readPort = (): number => {
-  const port = Number(process.env.PORT ?? 5000);
+/**
+ * Passenger - the Node.js layer on Sprinthost and most shared hosts - does not
+ * pass a port number: it passes the path of a Unix socket in PORT and expects the
+ * app to listen on it. `Number('/tmp/passenger.../app.sock')` is NaN, so the
+ * previous integer-only check made a Passenger deployment fail at startup with
+ * "PORT must be a valid TCP port". Docker and local runs still get a number.
+ */
+const readListenTarget = (): number | string => {
+  const raw = (process.env.PORT ?? '5000').trim();
+
+  if (raw.startsWith('/')) {
+    return raw;
+  }
+
+  const port = Number(raw);
 
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    return fail(`PORT must be a valid TCP port, got "${process.env.PORT}".`);
+    return fail(`PORT must be a TCP port or a socket path, got "${raw}".`);
   }
 
   return port;
@@ -293,7 +306,7 @@ const jwtSecret = readJwtSecret();
 export const config = {
   jwtSecret: jwtSecret.value,
   jwtSecretSource: jwtSecret.source,
-  port: readPort(),
+  port: readListenTarget(),
   nodeEnv,
   isProduction,
   dataDir,
