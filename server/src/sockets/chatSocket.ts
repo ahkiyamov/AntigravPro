@@ -6,6 +6,25 @@ import { sendPushToUsers } from '../services/fcmService.js';
 // userId -> Set of active socket ids
 const onlineUsers = new Map<string, Set<string>>();
 
+const MAX_TEXT_LENGTH = 4000;
+
+// Every authenticated socket joins a personal room. Events that are meant for
+// "all members of a chat" are addressed to these rooms, so they reach exactly
+// the participants regardless of which chat they currently have open.
+const userRoom = (userId: string): string => `user:${userId}`;
+
+const isMember = async (roomId: string, userId: string): Promise<boolean> => {
+  const member = await prisma.roomMember.findUnique({
+    where: { roomId_userId: { roomId, userId } },
+    select: { id: true },
+  });
+
+  return Boolean(member);
+};
+
+const validRoomId = (roomId: unknown): roomId is string =>
+  typeof roomId === 'string' && roomId.length > 0 && roomId.length <= 64;
+
 export const setupChatSockets = (io: Server) => {
   // Authentication middleware
   io.use((socket: Socket, next) => {
@@ -25,8 +44,12 @@ export const setupChatSockets = (io: Server) => {
   });
 
   io.on('connection', async (socket: Socket) => {
-    const userId = socket.data.userId;
-    const username = socket.data.username;
+    const userId: string = socket.data.userId;
+    const username: string = socket.data.username;
+
+    // Personal room, joined on connect: no membership check needed, the room id
+    // is derived from the authenticated userId.
+    await socket.join(userRoom(userId));
 
     // Track online user
     if (!onlineUsers.has(userId)) {
@@ -44,39 +67,65 @@ export const setupChatSockets = (io: Server) => {
     // Send currently online user IDs to the connected client
     socket.emit('online_users_list', Array.from(onlineUsers.keys()));
 
-    // Join room
-    socket.on('join_room', (roomId: string) => {
-      socket.join(roomId);
+    // Join room. Previously this was `socket.join(roomId)` with no check at all,
+    // so any authenticated user could subscribe to any room and receive its
+    // messages. Membership is now verified against the database.
+    socket.on('join_room', async (roomId: unknown) => {
+      if (!validRoomId(roomId)) return;
+
+      try {
+        if (!(await isMember(roomId, userId))) {
+          socket.emit('error', { message: 'Нет доступа к этому чату' });
+          return;
+        }
+
+        await socket.join(roomId);
+      } catch (error) {
+        console.error('Error joining room:', error);
+        socket.emit('error', { message: 'Не удалось открыть чат' });
+      }
     });
 
     // Leave room
-    socket.on('leave_room', (roomId: string) => {
+    socket.on('leave_room', (roomId: unknown) => {
+      if (!validRoomId(roomId)) return;
       socket.leave(roomId);
     });
 
     // Handle new message
     socket.on('send_message', async (data: { roomId: string; content?: string; imageUrl?: string; audioUrl?: string }) => {
       try {
-        const { roomId, content = '', imageUrl, audioUrl } = data;
-        if (!content.trim() && !imageUrl && !audioUrl) return;
+        const roomId = data?.roomId;
+        if (!validRoomId(roomId)) return;
+
+        const content = typeof data.content === 'string' ? data.content.trim() : '';
+        const imageUrl = typeof data.imageUrl === 'string' && data.imageUrl ? data.imageUrl : null;
+        const audioUrl = typeof data.audioUrl === 'string' && data.audioUrl ? data.audioUrl : null;
+
+        if (!content && !imageUrl && !audioUrl) return;
+
+        if (content.length > MAX_TEXT_LENGTH) {
+          socket.emit('error', { message: `Сообщение длиннее ${MAX_TEXT_LENGTH} символов` });
+          return;
+        }
 
         // Verify membership
-        const member = await prisma.roomMember.findUnique({
-          where: {
-            roomId_userId: { roomId, userId },
-          },
-        });
-
-        if (!member) {
+        if (!(await isMember(roomId, userId))) {
           socket.emit('error', { message: 'Вы не состоите в этом чате' });
           return;
         }
 
+        // One query for both the room_updated fan-out and the push notifications.
+        const members = await prisma.roomMember.findMany({
+          where: { roomId },
+          select: { userId: true, room: { select: { name: true, isGroup: true } } },
+        });
+
         const message = await prisma.message.create({
           data: {
-            content: content.trim(),
-            imageUrl: imageUrl || null,
-            audioUrl: audioUrl || null,
+            content,
+            imageUrl,
+            audioUrl,
             roomId,
             senderId: userId,
           },
@@ -91,41 +140,46 @@ export const setupChatSockets = (io: Server) => {
           },
         });
 
-        // Broadcast message to everyone in the room
+        // Deliver to sockets that currently have the chat open
         io.to(roomId).emit('receive_message', message);
 
-        // Also broadcast room update event so chats list moves to top and updates preview
-        io.emit('room_updated', {
-          roomId,
-          lastMessage: message,
-        });
+        // Update the chat list of every participant only. This used to be
+        // `io.emit('room_updated', ...)`, i.e. every connected client - including
+        // people who are not in the room - received the room id and the text of
+        // the last message, private conversations included.
+        for (const member of members) {
+          io.to(userRoom(member.userId)).emit('room_updated', {
+            roomId,
+            lastMessage: message,
+          });
+        }
 
         // Send FCM Push notification to all other members (wakes up mobile phones with sound even if closed)
-        prisma.roomMember.findMany({
-          where: {
-            roomId,
-            userId: { not: userId },
-          },
-          include: {
-            room: true,
-          },
-        }).then((members) => {
-          if (members.length > 0) {
-            const roomObj = members[0].room;
-            const pushTitle = roomObj.isGroup ? `${message.sender.username} (#${roomObj.name})` : message.sender.username;
-            const pushBody = message.content || (message.imageUrl ? '📷 Изображение' : message.audioUrl ? '🎤 Голосовое сообщение' : 'Новое сообщение');
+        const recipients = members.filter((member) => member.userId !== userId);
+        const room = members[0]?.room;
 
-            sendPushToUsers(
-              members.map((m) => m.userId),
-              {
-                title: pushTitle,
-                body: pushBody,
-                roomId,
-                avatar: message.sender.avatar,
-              }
-            ).catch((err) => console.error('FCM dispatch error:', err));
-          }
-        }).catch((err) => console.error('Error fetching room members for FCM:', err));
+        if (recipients.length > 0 && room) {
+          const pushTitle = room.isGroup
+            ? `${message.sender.username} (#${room.name})`
+            : message.sender.username;
+          const pushBody =
+            message.content ||
+            (message.imageUrl
+              ? '📷 Изображение'
+              : message.audioUrl
+              ? '🎤 Голосовое сообщение'
+              : 'Новое сообщение');
+
+          sendPushToUsers(
+            recipients.map((member) => member.userId),
+            {
+              title: pushTitle,
+              body: pushBody,
+              roomId,
+              avatar: message.sender.avatar,
+            }
+          ).catch((err) => console.error('FCM dispatch error:', err));
+        }
       } catch (error) {
         console.error('Error handling send_message:', error);
         socket.emit('error', { message: 'Ошибка при отправке сообщения' });
@@ -135,8 +189,13 @@ export const setupChatSockets = (io: Server) => {
     // Handle edit message
     socket.on('edit_message', async (data: { messageId: string; roomId: string; newContent: string }) => {
       try {
-        const { messageId, roomId, newContent } = data;
-        if (!newContent || !newContent.trim()) return;
+        const { messageId, newContent } = data ?? {};
+        if (!messageId || typeof newContent !== 'string' || !newContent.trim()) return;
+
+        if (newContent.trim().length > MAX_TEXT_LENGTH) {
+          socket.emit('error', { message: `Сообщение длиннее ${MAX_TEXT_LENGTH} символов` });
+          return;
+        }
 
         const message = await prisma.message.findUnique({
           where: { id: messageId },
@@ -164,8 +223,20 @@ export const setupChatSockets = (io: Server) => {
           },
         });
 
-        io.to(roomId).emit('message_edited', updated);
-        io.emit('room_updated', { roomId, lastMessage: updated });
+        // Trust the stored roomId, not the one supplied by the client.
+        io.to(message.roomId).emit('message_edited', updated);
+
+        const members = await prisma.roomMember.findMany({
+          where: { roomId: message.roomId },
+          select: { userId: true },
+        });
+
+        for (const member of members) {
+          io.to(userRoom(member.userId)).emit('room_updated', {
+            roomId: message.roomId,
+            lastMessage: updated,
+          });
+        }
       } catch (error) {
         console.error('Error editing message:', error);
       }
@@ -174,7 +245,8 @@ export const setupChatSockets = (io: Server) => {
     // Handle delete message
     socket.on('delete_message', async (data: { messageId: string; roomId: string }) => {
       try {
-        const { messageId, roomId } = data;
+        const { messageId } = data ?? {};
+        if (!messageId) return;
 
         const message = await prisma.message.findUnique({
           where: { id: messageId },
@@ -189,14 +261,16 @@ export const setupChatSockets = (io: Server) => {
           where: { id: messageId },
         });
 
-        io.to(roomId).emit('message_deleted', { messageId, roomId });
+        io.to(message.roomId).emit('message_deleted', { messageId, roomId: message.roomId });
       } catch (error) {
         console.error('Error deleting message:', error);
       }
     });
 
     // Typing status
-    socket.on('typing_start', (roomId: string) => {
+    socket.on('typing_start', (roomId: unknown) => {
+      if (!validRoomId(roomId)) return;
+
       socket.to(roomId).emit('user_typing', {
         roomId,
         userId,
@@ -204,7 +278,9 @@ export const setupChatSockets = (io: Server) => {
       });
     });
 
-    socket.on('typing_stop', (roomId: string) => {
+    socket.on('typing_stop', (roomId: unknown) => {
+      if (!validRoomId(roomId)) return;
+
       socket.to(roomId).emit('user_stop_typing', {
         roomId,
         userId,
