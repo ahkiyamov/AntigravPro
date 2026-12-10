@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  HTTPS is required for everything by default. The previous config had
+  base-config cleartextTrafficPermitted="true", i.e. HTTP was allowed to any
+  host, so a MITM on a public Wi-Fi could read the bearer token and the
+  whole conversation.
+
+  Cleartext stays allowed only for the hosts used during local development:
+  the emulator loopback (10.0.2.2), the device loopback, and the LAN address
+  of the dev machine that api.ts falls back to.
+-->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">192.168.1.38</domain>
-        <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">10.0.2.2</domain>
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">192.168.1.38</domain>
     </domain-config>
 </network-security-config>
