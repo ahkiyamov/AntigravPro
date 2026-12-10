@@ -108,6 +108,9 @@ export const getRoomMessages = async (req: AuthRequest, res: Response): Promise<
       return;
     }
 
+    // orderBy desc + take gives the LATEST 100 messages; the previous asc + take
+    // returned the FIRST 100 ever written, so once a room had more than a hundred
+    // messages new ones never appeared for anyone loading the chat.
     const messages = await prisma.message.findMany({
       where: { roomId },
       include: {
@@ -119,9 +122,12 @@ export const getRoomMessages = async (req: AuthRequest, res: Response): Promise<
           },
         },
       },
-      orderBy: { createdAt: 'asc' },
-      take: 100, // latest 100 messages
+      orderBy: { createdAt: 'desc' },
+      take: 100,
     });
+
+    // The client renders the array in order, so put it back to ascending.
+    messages.reverse();
 
     res.json({ messages });
   } catch (error) {
