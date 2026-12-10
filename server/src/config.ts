@@ -15,6 +15,18 @@ const fail = (message: string): never => {
   throw new Error(`[config] ${message}`);
 };
 
+/**
+ * firebase-admin's `cert()` reads camelCase fields, while the JSON file Google
+ * hands out uses snake_case. Passing the parsed file straight to `cert()`
+ * (which is what this project used to do) leaves projectId/clientEmail
+ * undefined and the first send fails with a confusing PEM error.
+ */
+export interface FirebaseCredentials {
+  projectId: string;
+  clientEmail: string;
+  privateKey: string;
+}
+
 const readJwtSecret = (): string => {
   const secret = (process.env.JWT_SECRET ?? '').trim();
 
@@ -69,10 +81,62 @@ const readAllowedOrigins = (): string[] => {
   return [...new Set([...configured, ...devOrigins, ...APP_SHELL_ORIGINS])];
 };
 
+/**
+ * Reads FIREBASE_SERVICE_ACCOUNT: either the raw JSON of the service account
+ * key, or that JSON base64-encoded (base64 is easier to paste into a single
+ * environment-variable field and survives newlines in `private_key`).
+ */
+const readFirebaseCredentials = (): FirebaseCredentials | null => {
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT ?? '').trim();
+
+  if (raw.length === 0) {
+    return null;
+  }
+
+  const json = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+
+  let parsed: Record<string, unknown>;
+
+  try {
+    parsed = JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return fail(
+      'FIREBASE_SERVICE_ACCOUNT is set but is not valid JSON. Paste the service ' +
+        'account JSON as is, or its base64 encoding: ' +
+        '`base64 -w0 firebase-service-account.json`.'
+    );
+  }
+
+  const projectId = (parsed.project_id ?? parsed.projectId) as string | undefined;
+  const clientEmail = (parsed.client_email ?? parsed.clientEmail) as string | undefined;
+  const privateKey = (parsed.private_key ?? parsed.privateKey) as string | undefined;
+
+  const missing = [
+    projectId ? null : 'project_id',
+    clientEmail ? null : 'client_email',
+    privateKey ? null : 'private_key',
+  ].filter(Boolean);
+
+  if (missing.length > 0) {
+    return fail(
+      `FIREBASE_SERVICE_ACCOUNT is missing ${missing.join(', ')}. ` +
+        'Use the service account key from Firebase Console -> Project settings -> Service accounts.'
+    );
+  }
+
+  return {
+    projectId: projectId!,
+    clientEmail: clientEmail!,
+    // Env variables often arrive with literal "\n" sequences instead of newlines.
+    privateKey: privateKey!.includes('\\n') ? privateKey!.replace(/\\n/g, '\n') : privateKey!,
+  };
+};
+
 export const config = {
   jwtSecret: readJwtSecret(),
   port: readPort(),
   nodeEnv,
   isProduction,
   allowedOrigins: readAllowedOrigins(),
+  firebaseCredentials: readFirebaseCredentials(),
 } as const;

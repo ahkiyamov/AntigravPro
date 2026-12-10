@@ -14,6 +14,7 @@ import userRoutes from './routes/userRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
 import { setupChatSockets } from './sockets/chatSocket.js';
 import { apiLimiter } from './middlewares/rateLimit.js';
+import { getPushStatus } from './services/fcmService.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -57,9 +58,15 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/chat', chatRoutes);
 
-// Health check
+// Health check. `push` makes the FCM configuration observable from outside:
+// the previous version could only be diagnosed by noticing that phones stayed
+// silent, because a missing service account was logged as a harmless info line.
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    push: getPushStatus().status,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // Serve static frontend files if present (Fullstack single container deployment)
