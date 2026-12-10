@@ -11,7 +11,9 @@
     "prisma:push": "prisma db push",
     "prisma:studio": "prisma studio",
     "seed": "tsx src/seed.ts",
-    "seed:prod": "node dist/seed.js"
+    "seed:prod": "node dist/seed.js",
+    "migrate:attachments": "tsx src/scripts/extractAttachments.ts",
+    "migrate:attachments:prod": "node dist/scripts/extractAttachments.js"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

@@ -38,6 +38,11 @@ export class UnsupportedMediaTypeError extends Error {
   }
 }
 
+// Shared with the attachment migration script, so files written from the old
+// base64 rows get exactly the same naming rules as new uploads.
+export const extensionForMime = (mimeType: string): string | null =>
+  ALLOWED_MIME_TO_EXT[mimeType] ?? null;
+
 export const isImageMime = (mimeType: string): boolean =>
   Object.prototype.hasOwnProperty.call(IMAGE_MIME_TO_EXT, mimeType);
 
@@ -52,7 +57,7 @@ const storage = multer.diskStorage({
     callback(null, config.uploadDir);
   },
   filename: (_req, file, callback) => {
-    const extension = ALLOWED_MIME_TO_EXT[file.mimetype] ?? '';
+    const extension = extensionForMime(file.mimetype) ?? '';
     const unique = `${Date.now().toString(36)}-${crypto.randomBytes(10).toString('hex')}`;
     callback(null, `${unique}${extension}`);
   },
