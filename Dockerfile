@@ -33,9 +33,11 @@ COPY --from=client-builder /app/client/dist ./public
 ENV PORT=5000
 ENV NODE_ENV=production
 ENV DATABASE_URL="file:/data/dev.db"
-# JWT_SECRET is intentionally NOT set here. It is a per-environment secret and
-# must be provided by the platform (Amvera project variables / .env locally).
-# The server exits on startup with a clear error if it is missing.
+# JWT_SECRET is intentionally NOT set here: a secret baked into the image is
+# readable by anyone with the repository. It is optional at runtime - without it
+# the server generates one on first boot and keeps it at /data/jwt-secret, on the
+# persistenceMount below. Set it as a project variable only if several instances
+# must share one key.
 
 EXPOSE 5000
 
