@@ -17,7 +17,10 @@ COPY --from=builder /app/prisma ./prisma
 
 ENV PORT=5000
 ENV DATABASE_URL="file:./dev.db"
-ENV JWT_SECRET="super-secret-chat-token-key-2026"
+# JWT_SECRET is NOT set here. It is a per-environment secret: baked into the
+# image it would be readable by anyone with the repository, and a published
+# default lets anyone forge a token for any user. Provide it at run time
+# (docker run -e JWT_SECRET=..., docker-compose environment, Amvera variables).
 ENV CLIENT_ORIGIN="http://localhost:5173"
 ENV NODE_ENV="production"
 
