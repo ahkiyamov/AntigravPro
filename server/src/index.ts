@@ -122,6 +122,10 @@ const io = new Server(server, {
 
 setupChatSockets(io);
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 Chat Server is running on http://0.0.0.0:${PORT}`);
+// No explicit host: Node listens on all interfaces, which is what Passenger
+// (Sprinthost's shared hosting) and Docker both expect. Passenger passes the port
+// through PORT and proxies to it; binding 0.0.0.0 explicitly works on Docker but
+// is not needed anywhere, so the default is left to Node.
+server.listen(PORT, () => {
+  console.log(`🚀 Chat Server is running on port ${PORT}`);
 });

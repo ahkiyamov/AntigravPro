@@ -55,6 +55,15 @@ const isProduction = nodeEnv === 'production';
  * Persistent directory: on Amvera this is the `persistenceMount` from
  * amvera.yml, so everything here survives a redeploy.
  */
+const isWritable = (dir: string): boolean => {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const readDataDir = (): string => {
   const configured = (process.env.DATA_DIR ?? '').trim();
 
@@ -62,7 +71,16 @@ const readDataDir = (): string => {
     return path.resolve(configured);
   }
 
-  return isProduction ? '/data' : path.resolve(process.cwd(), 'data');
+  const localData = path.resolve(process.cwd(), 'data');
+
+  // /data is the Amvera persistenceMount. On a host that has no such directory
+  // (shared hosting, a plain VPS) falling back to ./data beats starting with an
+  // ephemeral secret and an unwritable upload directory.
+  if (!isProduction || !isWritable('/data')) {
+    return localData;
+  }
+
+  return '/data';
 };
 
 const dataDir = readDataDir();
@@ -255,7 +273,9 @@ const readUploadDir = (): string => {
     return path.resolve(configured);
   }
 
-  return isProduction ? '/data/uploads' : path.resolve(process.cwd(), 'uploads');
+  // Defaults to <DATA_DIR>/uploads so attachments follow the secret when the
+  // persistent mount is absent (see readDataDir).
+  return path.join(dataDir, 'uploads');
 };
 
 const readMaxUploadBytes = (): number => {
