@@ -92,13 +92,18 @@ app.get('/health', (_req, res) => {
 });
 
 // Serve static frontend files if present (Fullstack single container deployment)
-const publicDir = path.resolve(process.cwd(), 'public');
-const clientDistDir = path.resolve(process.cwd(), '../client/dist');
-const staticPath = fs.existsSync(publicDir)
-  ? publicDir
-  : fs.existsSync(clientDistDir)
-  ? clientDistDir
-  : null;
+// Pick the first candidate that actually contains index.html. Under Passenger
+// the working directory is whatever the panel calls the application root, which
+// is often a document root holding no built SPA - choosing by existence of the
+// directory alone made the catch-all route send a file that was not there.
+const publicCandidates = [
+  path.resolve(process.cwd(), 'public'),
+  path.resolve(process.cwd(), '../client/dist'),
+  path.resolve(__dirname, '../public'),
+];
+
+const staticPath =
+  publicCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ?? null;
 
 if (staticPath) {
   app.use(express.static(staticPath));
