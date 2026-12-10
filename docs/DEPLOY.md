@@ -1,7 +1,9 @@
 # Деплой AntigravPro
 
 Документ описывает выкатку ветки с патчами 1–10 на Amvera.
-Порядок шагов важен: патч 1 не даёт серверу стартовать без `JWT_SECRET`.
+`JWT_SECRET` теперь необязателен: без него сервер сам генерирует секрет при
+первом старте и хранит его в `/data/jwt-secret` на постоянном томе. Ручная
+настройка нужна только если инстансов несколько и они должны делить ключ.
 
 ---
 
@@ -30,7 +32,7 @@ tar czf /data/uploads-backup-$(date +%F).tar.gz /data/uploads 2>/dev/null || tru
 
 | Переменная | Значение | Обязательна |
 |---|---|---|
-| `JWT_SECRET` | `openssl rand -base64 48` | да |
+| `JWT_SECRET` | `openssl rand -base64 48` | нет — сгенерируется сам |
 | `FIREBASE_SERVICE_ACCOUNT` | `base64 -w0 firebase-service-account.json` | нет |
 | `CLIENT_ORIGIN` | `https://<домен>.amvera.io` — только если фронт на другом хосте | нет |
 | `MAX_UPLOAD_MB` | `10` по умолчанию | нет |
@@ -92,8 +94,9 @@ git checkout main && git merge --ff-only security/hardening-1-10 && git push
 BASE=https://<ваш-домен>.amvera.io
 
 curl -s $BASE/health
-# {"status":"ok","push":"ready","timestamp":"..."}
+# {"status":"ok","push":"ready","jwt":"file","timestamp":"..."}
 # push: ready | disabled | error — см. пункт 5
+# jwt:  env | file | ephemeral — откуда взят секрет подписи
 
 # CORS: чужой Origin не должен получить заголовок
 curl -s -o /dev/null -D - -H "Origin: https://evil.example.com" $BASE/api/auth/me \
@@ -137,13 +140,22 @@ npm run migrate:attachments:prod -- --apply
 
 ---
 
+### Про `jwt` в `/health`
+
+- `file` — секрет сгенерирован при первом старте и лежит в `/data/jwt-secret`
+  (права `600`). Переживает редеплой. Удалить файл — значит разлогинить всех.
+- `env` — задан переменной `JWT_SECRET`.
+- `ephemeral` — сохранить файл не удалось (нет прав на `/data`); сессии не
+  переживут перезапуск. В логе будет предупреждение `[config] Could not create`
+  или `Could not persist`.
+
 ## 5. Если `push` не `ready`
 
 | Значение | Причина | Что делать |
 |---|---|---|
 | `disabled` | `FIREBASE_SERVICE_ACCOUNT` не задана | добавить переменную и пересобрать |
 | `error` | ключ не разобран (битый base64/PEM) | взять ключ заново, кодировать `base64 -w0` без переносов |
-| сервер не стартует, `[config] …` | нет `JWT_SECRET` или он короче 32 символов | пункт 1 |
+| сервер не стартует, `[config] …` | `JWT_SECRET` задан короче 32 символов, либо повреждён `/data/jwt-secret` | пункт 1 |
 
 Точный текст ошибки — в логах запуска, строка `[FCM]` или `[config]`.
 
