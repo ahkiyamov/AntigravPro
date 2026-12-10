@@ -2,9 +2,8 @@ import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../prisma.js';
+import { config } from '../config.js';
 import { AuthRequest } from '../middlewares/auth.js';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-chat-token-key-2026';
 
 export const register = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -78,7 +77,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
 
     const token = jwt.sign(
       { userId: user.id, username: user.username },
-      JWT_SECRET,
+      config.jwtSecret,
       { expiresIn: '7d' }
     );
 
@@ -126,7 +125,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
 
     const token = jwt.sign(
       { userId: user.id, username: user.username },
-      JWT_SECRET,
+      config.jwtSecret,
       { expiresIn: '7d' }
     );
 

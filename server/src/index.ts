@@ -1,7 +1,10 @@
+// Imported first on purpose: it loads .env and validates required variables
+// before any other module reads process.env.
+import { config } from './config.js';
+
 import express from 'express';
 import http from 'http';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
@@ -13,12 +16,10 @@ import userRoutes from './routes/userRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
 import { setupChatSockets } from './sockets/chatSocket.js';
 
-dotenv.config();
-
 const app = express();
 const server = http.createServer(app);
 
-const PORT = process.env.PORT || 5000;
+const PORT = config.port;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 
 // Middleware
@@ -142,7 +143,7 @@ async function autoSeed() {
   }
 }
 
-server.listen(Number(PORT), '0.0.0.0', async () => {
+server.listen(PORT, '0.0.0.0', async () => {
   console.log(`🚀 Chat Server is running on http://0.0.0.0:${PORT}`);
   await autoSeed();
 });

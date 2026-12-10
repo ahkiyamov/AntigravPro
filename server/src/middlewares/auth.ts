@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-chat-token-key-2026';
+import { config } from '../config.js';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -24,20 +24,20 @@ export const authenticateToken = (
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as {
+    const decoded = jwt.verify(token, config.jwtSecret) as {
       userId: string;
       username: string;
     };
     req.user = decoded;
     next();
   } catch (err) {
-    res.status(403).json({ message: 'Недействительный или истекший токен' });
+    res.status(403).json({ message: 'Недействительный или истёкший токен' });
   }
 };
 
 export const verifySocketToken = (token: string): { userId: string; username: string } | null => {
   try {
-    return jwt.verify(token, JWT_SECRET) as { userId: string; username: string };
+    return jwt.verify(token, config.jwtSecret) as { userId: string; username: string };
   } catch {
     return null;
   }

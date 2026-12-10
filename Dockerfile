@@ -33,7 +33,9 @@ COPY --from=client-builder /app/client/dist ./public
 ENV PORT=5000
 ENV NODE_ENV=production
 ENV DATABASE_URL="file:/data/dev.db"
-ENV JWT_SECRET="super-secret-chat-token-key-2026"
+# JWT_SECRET is intentionally NOT set here. It is a per-environment secret and
+# must be provided by the platform (Amvera project variables / .env locally).
+# The server exits on startup with a clear error if it is missing.
 
 EXPOSE 5000
 
