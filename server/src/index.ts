@@ -84,6 +84,9 @@ app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
     push: getPushStatus().status,
+    // 'env' - JWT_SECRET variable, 'file' - generated once on the volume,
+    // 'ephemeral' - could not persist, sessions drop on restart.
+    jwt: config.jwtSecretSource,
     timestamp: new Date().toISOString(),
   });
 });

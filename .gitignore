@@ -16,6 +16,9 @@ client/android/.gradle/
 *.apk
 *.aab
 
+# Local data directory: generated JWT secret and uploads in development
+server/data/
+
 # Uploaded attachments (local development; production uses /data/uploads)
 server/uploads/
 uploads/

@@ -1,19 +1,36 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 
 // Loaded once, at import time. `index.ts` imports this module first so that
 // every other module already sees a populated `process.env`.
 dotenv.config();
 
 const MIN_SECRET_LENGTH = 32;
+const GENERATED_SECRET_BYTES = 48;
 
 // Origins used by the Capacitor shell. The Android build opens the bundled app
 // on https://localhost, iOS on capacitor://localhost. Origin headers are set by
 // the browser/webview and cannot be spoofed by page JavaScript.
 const APP_SHELL_ORIGINS = ['https://localhost', 'capacitor://localhost', 'http://localhost'];
 
+/**
+ * Configuration problems and "cannot persist a generated file" are different
+ * things: the first must stop the process, the second may degrade to an
+ * in-memory value with a warning. They were both plain Errors, so a corrupt
+ * secret file was silently replaced by an ephemeral secret - sessions would drop
+ * on every restart and the corrupted file would stay on the volume unnoticed.
+ */
+class ConfigError extends Error {
+  constructor(message: string) {
+    super(`[config] ${message}`);
+    this.name = 'ConfigError';
+  }
+}
+
 const fail = (message: string): never => {
-  throw new Error(`[config] ${message}`);
+  throw new ConfigError(message);
 };
 
 /**
@@ -28,28 +45,27 @@ export interface FirebaseCredentials {
   privateKey: string;
 }
 
-const readJwtSecret = (): string => {
-  const secret = (process.env.JWT_SECRET ?? '').trim();
+/** Where issued tokens come from: an explicit variable, the volume, or memory. */
+export type JwtSecretSource = 'env' | 'file' | 'ephemeral';
 
-  if (secret.length === 0) {
-    return fail(
-      'JWT_SECRET is not set. The server refuses to start without it, because a ' +
-        'hardcoded fallback would let anyone forge auth tokens. Local development: ' +
-        'copy server/.env.example to server/.env and put the output of ' +
-        '`openssl rand -base64 48` there. Amvera: add the JWT_SECRET variable in ' +
-        'the project settings.'
-    );
+const nodeEnv = process.env.NODE_ENV ?? 'development';
+const isProduction = nodeEnv === 'production';
+
+/**
+ * Persistent directory: on Amvera this is the `persistenceMount` from
+ * amvera.yml, so everything here survives a redeploy.
+ */
+const readDataDir = (): string => {
+  const configured = (process.env.DATA_DIR ?? '').trim();
+
+  if (configured.length > 0) {
+    return path.resolve(configured);
   }
 
-  if (secret.length < MIN_SECRET_LENGTH) {
-    return fail(
-      `JWT_SECRET is too short (${secret.length} chars). Use at least ` +
-        `${MIN_SECRET_LENGTH} random characters, e.g. \`openssl rand -base64 48\`.`
-    );
-  }
-
-  return secret;
+  return isProduction ? '/data' : path.resolve(process.cwd(), 'data');
 };
+
+const dataDir = readDataDir();
 
 const readPort = (): number => {
   const port = Number(process.env.PORT ?? 5000);
@@ -61,8 +77,100 @@ const readPort = (): number => {
   return port;
 };
 
-const nodeEnv = process.env.NODE_ENV ?? 'development';
-const isProduction = nodeEnv === 'production';
+const readSecretFile = (filePath: string): string => {
+  const stored = fs.readFileSync(filePath, 'utf8').trim();
+
+  if (stored.length < MIN_SECRET_LENGTH) {
+    // Silently regenerating would invalidate every issued session with no trace.
+    return fail(
+      `${filePath} exists but holds only ${stored.length} characters. Delete the file to ` +
+        'generate a new secret (this logs everyone out), or set JWT_SECRET explicitly.'
+    );
+  }
+
+  return stored;
+};
+
+const writeSecretFile = (filePath: string): string => {
+  const generated = crypto.randomBytes(GENERATED_SECRET_BYTES).toString('base64');
+
+  try {
+    // 'wx' fails if the file appeared in between: two instances starting at the
+    // same time must converge on one secret, not overwrite each other.
+    fs.writeFileSync(filePath, `${generated}\n`, { mode: 0o600, flag: 'wx' });
+    return generated;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+
+    if (code === 'EEXIST') {
+      return readSecretFile(filePath);
+    }
+
+    throw error;
+  }
+};
+
+/**
+ * JWT_SECRET from the environment wins. Without it, the first boot generates a
+ * random secret and stores it next to the database on the persistent volume, so
+ * a deployment never fails for a missing variable and tokens stay valid across
+ * restarts.
+ *
+ * The earlier behaviour - refuse to start without JWT_SECRET - was correct
+ * security-wise (no published default) but made the first deploy a two-step
+ * procedure: set the variable, then deploy, or watch the container restart-loop.
+ * A per-instance generated secret keeps both properties.
+ */
+const readJwtSecret = (): { value: string; source: JwtSecretSource } => {
+  const fromEnv = (process.env.JWT_SECRET ?? '').trim();
+
+  if (fromEnv.length > 0) {
+    if (fromEnv.length < MIN_SECRET_LENGTH) {
+      return fail(
+        `JWT_SECRET is too short (${fromEnv.length} chars). Use at least ` +
+          `${MIN_SECRET_LENGTH} random characters, e.g. \`openssl rand -base64 48\`.`
+      );
+    }
+
+    return { value: fromEnv, source: 'env' };
+  }
+
+  const filePath = path.join(dataDir, 'jwt-secret');
+
+  try {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    console.warn(
+      `[config] Cannot create ${dataDir} (${(error as Error).message}). ` +
+        'Falling back to an in-memory secret: sessions will not survive a restart.'
+    );
+
+    return { value: crypto.randomBytes(GENERATED_SECRET_BYTES).toString('base64'), source: 'ephemeral' };
+  }
+
+  try {
+    if (fs.existsSync(filePath)) {
+      return { value: readSecretFile(filePath), source: 'file' };
+    }
+
+    const generated = writeSecretFile(filePath);
+    console.log(`[config] Generated a new JWT secret and saved it to ${filePath}.`);
+
+    return { value: generated, source: 'file' };
+  } catch (error) {
+    // A malformed secret file is a configuration error, not a write failure:
+    // regenerating silently would invalidate every session on each restart.
+    if (error instanceof ConfigError) throw error;
+
+    console.warn(
+      `[config] Could not persist the JWT secret to ${filePath} ` +
+        `(${(error as Error).message}). Falling back to an in-memory secret: sessions ` +
+        'will not survive a restart. Set JWT_SECRET to make it explicit.'
+    );
+
+    return { value: crypto.randomBytes(GENERATED_SECRET_BYTES).toString('base64'), source: 'ephemeral' };
+  }
+};
 
 const readAllowedOrigins = (): string[] => {
   const configured = (process.env.CLIENT_ORIGIN ?? '')
@@ -160,11 +268,15 @@ const readMaxUploadBytes = (): number => {
   return Math.floor(megabytes * 1024 * 1024);
 };
 
+const jwtSecret = readJwtSecret();
+
 export const config = {
-  jwtSecret: readJwtSecret(),
+  jwtSecret: jwtSecret.value,
+  jwtSecretSource: jwtSecret.source,
   port: readPort(),
   nodeEnv,
   isProduction,
+  dataDir,
   allowedOrigins: readAllowedOrigins(),
   firebaseCredentials: readFirebaseCredentials(),
   uploadDir: readUploadDir(),
